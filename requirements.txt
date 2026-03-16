@@ -1,0 +1,26 @@
+# Framework web
+Flask>=3.0.0
+
+# OCR Engine
+paddleocr>=2.7.0
+paddlepaddle>=2.5.0
+
+# Validación y esquemas
+pydantic>=2.0.0
+
+# Procesamiento de imagen
+opencv-python>=4.8.0
+Pillow>=10.0.0
+
+# PDF a imagen (requiere poppler instalado en el sistema)
+pdf2image>=1.16.0
+
+# Variables de entorno
+python-dotenv>=1.0.0
+
+# HTTP client para Ollama LLM
+requests>=2.31.0
+
+# Servidor WSGI (producción)
+# gunicorn>=21.2.0  # Solo Linux/Mac
+# waitress>=2.1.0   # Windows compatible
