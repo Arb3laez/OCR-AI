@@ -27,6 +27,12 @@ OCR_LANG = os.getenv("OCR_LANG", "es")
 OCR_USE_ANGLE_CLS = os.getenv("OCR_USE_ANGLE_CLS", "true").lower() == "true"
 OCR_USE_GPU = os.getenv("OCR_USE_GPU", "false").lower() == "true"
 
+# PaddleOCR — Parámetros de detección (tuning para documentos escaneados)
+OCR_DET_DB_THRESH = float(os.getenv("OCR_DET_DB_THRESH", 0.2))
+OCR_DET_DB_BOX_THRESH = float(os.getenv("OCR_DET_DB_BOX_THRESH", 0.4))
+OCR_DET_DB_UNCLIP_RATIO = float(os.getenv("OCR_DET_DB_UNCLIP_RATIO", 2.0))
+OCR_DET_LIMIT_SIDE_LEN = int(os.getenv("OCR_DET_LIMIT_SIDE_LEN", 1920))
+
 # Preprocesamiento
 PREPROCESS_ENABLED = os.getenv("PREPROCESS_ENABLED", "true").lower() == "true"
 
@@ -41,9 +47,6 @@ FLASK_DEBUG = os.getenv("FLASK_DEBUG", "true").lower() == "true"
 # Limpieza automática de archivos temporales
 AUTO_CLEANUP = os.getenv("AUTO_CLEANUP", "true").lower() == "true"
 
-# Ollama LLM
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
 
 # OpenAI GPT-4o Vision
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")

@@ -22,6 +22,7 @@ class MetaInfo(BaseModel):
     texto_crudo_ocr: str = ""
     confianza_general: Optional[float] = None
     processed_pages: int = 1
+    metodo_extraccion: str = "ocr_regex"  # "gpt4o_vision" o "ocr_regex"
 
 
 class IncapacidadData(BaseModel):

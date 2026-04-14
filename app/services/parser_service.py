@@ -96,6 +96,8 @@ def extraer_incapacidad(texto_ocr: str) -> tuple[IncapacidadData, list[str]]:
                 and "expedici" not in f["contexto"]
                 and "emisi" not in f["contexto"]
                 and "recepci" not in f["contexto"]
+                and "nac" not in f["contexto"]
+                and "nacimiento" not in f["contexto"]
             ))
             if len(fechas_clinicas) >= 2:
                 data.fecha_inicio = fechas_clinicas[0]
@@ -533,6 +535,7 @@ def _asignar_fecha(
             "Fecha Inicio", "Fecha de Inicio", "Fecha inicio incapacidad",
             "Inicio Incapacidad", "Desde", "Fecha Desde",
             "Inicio de la incapacidad",
+            "(?:^|\\s)Inicio(?=\\s*:)",  # "Inicio:" solo (Trauma Medical Center) — no consume el ":"
         ],
         "fin": [
             # Labels más largos PRIMERO (evita match parcial de "Fecha Fin" en "Fecha Final")
@@ -543,6 +546,7 @@ def _asignar_fecha(
             "Fecha Fin",  # Después de "Fecha Final" para evitar substring match
             "Fecha Hasta", "Hasta",
             "Terminación", "Terminacion", "Vencimiento",
+            "(?:^|\\s)Fin(?=\\s*:)",  # "Fin:" solo (Trauma Medical Center) — no consume el ":"
         ],
     }
 
@@ -570,13 +574,15 @@ def _asignar_fecha(
             if f["tiene_hora"]:
                 return f["datetime_iso"]
 
-    # Para inicio/fin: ordenar fechas clínicas (sin hora, sin expedición/recepción)
+    # Para inicio/fin: ordenar fechas clínicas (sin hora, sin expedición/recepción/nacimiento)
     fechas_clinicas = [
         f for f in fechas_info
         if not f["tiene_hora"]
         and "expedici" not in f["contexto"]
         and "emisi" not in f["contexto"]
         and "recepci" not in f["contexto"]
+        and "nac" not in f["contexto"]
+        and "nacimiento" not in f["contexto"]
     ]
 
     if tipo == "inicio" and len(fechas_clinicas) >= 1:
@@ -595,7 +601,28 @@ def _asignar_fecha(
 # =====================================================================
 
 def _extraer_numero_certificado(flat: str) -> Optional[str]:
-    """Extrae número de certificado/incapacidad con múltiples patrones."""
+    """Extrae número de certificado/incapacidad con múltiples patrones.
+    Excluye NIT, CC/cédula, teléfono y código de habilitación."""
+
+    # Pre-extraer números a excluir (CC, NIT, teléfono, código habilitación)
+    _numeros_excluidos: set[str] = set()
+
+    # CC / Cédula: "CC 1042436118", "Documento CC 1042436118", "Cédula 1042436118"
+    for m_cc in re.finditer(r"(?:CC|C[eé]dula|Documento)\s*:?\s*(\d{5,15})", flat, re.IGNORECASE):
+        _numeros_excluidos.add(m_cc.group(1))
+
+    # NIT: "Nit: 901937607", "NIT 800088702"
+    for m_nit in re.finditer(r"NIT\s*:?\s*(\d{5,15})", flat, re.IGNORECASE):
+        _numeros_excluidos.add(m_nit.group(1))
+
+    # Teléfono: "Teléfono: 3856084", "MOVIL 3184754105", "Tel 3184754105"
+    for m_tel in re.finditer(r"(?:Tel[eé]fono|Tel|M[oó]vil|Celular)\s*:?\s*(\d{5,15})", flat, re.IGNORECASE):
+        _numeros_excluidos.add(m_tel.group(1))
+
+    # Código de habilitación: "Código De Habilitación: 080010570801"
+    for m_hab in re.finditer(r"(?:C[oó]digo\s+(?:De\s+)?Habilitaci[oó]n)\s*:?\s*(\d{5,20})", flat, re.IGNORECASE):
+        _numeros_excluidos.add(m_hab.group(1))
+
     patrones = [
         # "Nro De Incapacidad 0010627" / "Nro. De Incapacidad 0010627"
         r"(?:Nro|No|N[uú]mero)\.?\s*(?:De\s+|de\s+)?(?:Incapacidad|Certificado|Licencia)\s*(\d{5,15})",
@@ -607,6 +634,8 @@ def _extraer_numero_certificado(flat: str) -> Optional[str]:
         r"(?:Incapacidad|Certificado|Licencia)\s*(?:Nro|No|N[uú]mero)?\.?\s*[:\s]*(\d{5,15})",
         # "Autorización 12345" / "No. de Autorización 12345" / "No De Autorización 12345"
         r"(?:No\.?\s*(?:[Dd]e\s*)?)?Autorizaci[oó]n\s*(\d{5,15})",
+        # "Radicado 12345" / "Radicado: 12345"
+        r"[Rr]adicado\s*:?\s*(\d{5,15})",
         # Genérico: después de "certificado" + algo + dígitos
         r"(?:certificado|incapacidad|licencia)[^0-9]{0,40}?(\d{5,12})",
     ]
@@ -614,7 +643,10 @@ def _extraer_numero_certificado(flat: str) -> Optional[str]:
     for pat in patrones:
         m = re.search(pat, flat, re.IGNORECASE)
         if m:
-            return m.group(1)
+            valor = m.group(1)
+            # Verificar que NO sea CC, NIT, teléfono o código de habilitación
+            if valor not in _numeros_excluidos:
+                return valor
 
     return None
 
@@ -655,9 +687,27 @@ def _extraer_diagnostico_principal(flat: str) -> Optional[str]:
 
 def _extraer_origen(flat: str) -> Optional[str]:
     """Extrae origen/contingencia de la incapacidad."""
-    # ── Paso 0: "Presunto origen ... Comun" / "origen ... Comun" ──
+    # ── Paso 0: Códigos numéricos: "6- Accidente de Transito", "1- General" ──
+    _CODIGOS_ORIGEN = {
+        "1": "ENFERMEDAD GENERAL",
+        "2": "ACCIDENTE DE TRABAJO",
+        "3": "ENFERMEDAD LABORAL",
+        "4": "LICENCIA DE MATERNIDAD",
+        "5": "LICENCIA DE PATERNIDAD",
+        "6": "ACCIDENTE DE TRANSITO",
+    }
+    m_codigo = re.search(
+        r"(?:[Oo]rigen|[Cc]ontingencia|[Cc]ausa)\s*:?\s*(\d)\s*[-–.]\s*([A-ZÁÉÍÓÚÑa-záéíóúñ\s]{2,40})",
+        flat,
+    )
+    if m_codigo:
+        codigo = m_codigo.group(1)
+        if codigo in _CODIGOS_ORIGEN:
+            return _CODIGOS_ORIGEN[codigo]
+
+    # ── Paso 0a: "Presunto origen ... Comun" / "origen ... Comun" ──
     m_origen = re.search(
-        r"(?:Presunto\s+)?[Oo]rigen(?:\s+de\s+la\s+incapacidad)?\s+([A-ZÁÉÍÓÚÑa-záéíóúñ]+)",
+        r"(?:Presunto\s+)?[Oo]rigen(?:\s+de\s+la\s+incapacidad)?\s*:?\s+([A-ZÁÉÍÓÚÑa-záéíóúñ]+)",
         flat,
     )
     if m_origen:
@@ -703,6 +753,24 @@ def _extraer_origen(flat: str) -> Optional[str]:
             if val_cont in ("PATERNIDAD",):
                 return "LICENCIA DE PATERNIDAD"
             return val_cont
+
+    # ── Paso 0c: "Causa que motiva la atención" / "Motivo que origina la consulta" ──
+    m_causa = re.search(
+        r"(?:[Cc]ausa\s+(?:que\s+)?motiva|[Mm]otivo\s+(?:que\s+)?origina|[Mm]otivo\s+de\s+(?:la\s+)?(?:consulta|atenci[oó]n))\s*(?:la\s+)?(?:atenci[oó]n|consulta)?\s*:?\s*([A-ZÁÉÍÓÚÑa-záéíóúñ\s]{2,50}?)(?:\s{2}|\.|\n|$)",
+        flat,
+    )
+    if m_causa:
+        val_causa = normalizar_espacios(m_causa.group(1)).upper()
+        if "TRANSITO" in val_causa or "TRÁNSITO" in val_causa:
+            return "ACCIDENTE DE TRANSITO"
+        if "TRABAJO" in val_causa or "LABORAL" in val_causa:
+            return "ACCIDENTE DE TRABAJO"
+        if "GENERAL" in val_causa or "COMUN" in val_causa or "COMÚN" in val_causa:
+            return "ENFERMEDAD GENERAL"
+        if "MATERNIDAD" in val_causa:
+            return "LICENCIA DE MATERNIDAD"
+        if "PATERNIDAD" in val_causa:
+            return "LICENCIA DE PATERNIDAD"
 
     # ── Paso 1: Búsqueda directa de frases conocidas ──
     if re.search(r"ENFERMEDAD\s+GENERAL", flat, re.IGNORECASE):
@@ -794,8 +862,15 @@ def _extraer_duracion(flat: str) -> Optional[int]:
         if 1 <= dias <= 365:
             return dias
 
-    # "Dias: 11" / "Días: 11" (genérico con separador)
+    # "Dias: 11" / "Días: 11" / "Dias 30" (genérico con o sin separador)
     m = re.search(r"\b[Dd][ií]as\s*[:=]\s*(\d{1,3})\b", flat)
+    if m:
+        dias = int(m.group(1))
+        if 1 <= dias <= 365:
+            return dias
+
+    # "Días 30" / "Dias 30" (sin separador, justo después del label)
+    m = re.search(r"\b[Dd][ií]as\s+(\d{1,3})\b", flat)
     if m:
         dias = int(m.group(1))
         if 1 <= dias <= 365:

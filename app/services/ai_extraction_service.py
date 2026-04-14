@@ -20,44 +20,84 @@ logger = logging.getLogger(__name__)
 
 OPENAI_API_URL = "https://api.openai.com/v1/chat/completions"
 
-SYSTEM_PROMPT = """Eres un extractor de datos de certificados de incapacidad médica colombianos.
-Tu tarea es analizar la imagen del documento y extraer EXACTAMENTE estos 6 campos:
+SYSTEM_PROMPT = """Eres un extractor experto de documentos médicos colombianos.
+Debes RAZONAR sobre el documento antes de extraer campos. NO copies valores ciegamente.
+Si un campo NO existe en el documento, responde null. NUNCA inventes valores.
 
-1. **origen**: Tipo de contingencia/origen de la incapacidad. Valores posibles:
-   - "ENFERMEDAD GENERAL" (también si dice "Común", "General", "Enfermedad Común")
-   - "ACCIDENTE DE TRABAJO" (también si dice "Laboral")
-   - "ENFERMEDAD LABORAL" (también si dice "Profesional")
-   - "ACCIDENTE DE TRANSITO"
-   - "LICENCIA DE MATERNIDAD" (también si dice "Maternidad", "Licencia Maternidad")
-   - "LICENCIA DE PATERNIDAD" (también si dice "Paternidad")
+## PASO 0: CLASIFICAR EL TIPO DE DOCUMENTO (CRÍTICO)
+Antes de extraer, determina qué tipo de documento es:
 
-2. **numero_certificado**: Número de radicado, licencia, certificado, incapacidad o autorización.
-   Solo dígitos numéricos. Busca campos como "No. Licencia", "Nro Incapacidad", "No. Autorización", "Nro. Certificado".
+### A) CERTIFICADO DE INCAPACIDAD — tiene estos campos EXPLÍCITOS:
+- Título como "INCAPACIDADES", "CERTIFICADO DE INCAPACIDAD", "LICENCIA"
+- Campos "Inicio" y "Fin" con fechas de incapacidad
+- Campo "Días" o "Duración" con número de días
+- Opcionalmente "Nro Incapacidad" / "Radicado"
+→ tipo_documento = "certificado_incapacidad". Extraer los 6 campos.
 
-3. **fecha_inicio**: Fecha de inicio de la incapacidad en formato YYYY-MM-DD.
-   Busca "Fecha Inicio", "Fecha De Inicio", "Fecha inicial".
+### B) HISTORIA CLÍNICA / HOJA DE EVOLUCIÓN / EPICRISIS / ORDEN MÉDICA:
+- Título como "HISTORIA CLÍNICA", "HOJA DE EVOLUCIÓN", "EPICRISIS", "CONSULTA"
+- Contenido narrativo: motivo consulta, examen físico, anamnesis
+- NO tiene periodo de incapacidad (inicio/fin/días)
+→ tipo_documento = "historia_clinica". Solo extraer origen y diagnostico_principal si existen. El resto = null.
 
-4. **duracion_dias**: Número entero de días de incapacidad.
-   Busca "Días Solicitados", "Días de Incapacidad", "Total días", "Duración".
+## PASO 1: IDENTIFICAR EL FORMATO
+- EPS Sura: tabla con labels claros
+- Trauma Medical Center: formato corrido con códigos numéricos (ej: "6- Accidente")
+- Historias Clínicas: formato narrativo
+- CamScanner: documentos escaneados
 
-5. **fecha_fin**: Fecha de fin de la incapacidad en formato YYYY-MM-DD.
-   Busca "Fecha Fin", "Fecha De Terminación", "Fecha final", "Fecha de fin".
+## PASO 2: DISTINGUIR CAMPOS SIMILARES (CRÍTICO)
+### Fechas — NO confundir:
+- "Fecha de Nac" / "F. Nacimiento" → FECHA DE NACIMIENTO. NUNCA es fecha_inicio.
+- "Fecha" cerca de "Atención" / "Expedición" / "Orden" → fecha del documento. NUNCA es fecha_inicio ni fecha_fin.
+- "Inicio" / "Fecha Inicio" / "Fecha inicial" → ESTA SÍ es fecha_inicio.
+- "Fin" / "Fecha Fin" / "Fecha final" → ESTA SÍ es fecha_fin.
+- Si una fecha es de años 1970-2005, probablemente es NACIMIENTO.
+- Si el documento NO tiene campo explícito "Inicio" de incapacidad → fecha_inicio = null.
 
-6. **diagnostico_principal**: Código CIE-10 del diagnóstico principal (ej: O829, H159, K800, B34).
-   Busca "Diagnóstico Principal", "Código de diagnóstico principal", "Diagnóstico", "Dx".
-   Solo el CÓDIGO, no la descripción.
+### Números — NO confundir:
+- Teléfono (cerca de "Tel", "Teléfono", "Celular", "Móvil") → NUNCA es duracion_dias ni numero_certificado.
+- Edad (cerca de "Edad", "Años") → NUNCA es duracion_dias.
+- NIT, CC/Cédula, Código habilitación, Orden → NUNCA es numero_certificado.
+- duracion_dias: SOLO si hay campo explícito "Días", "Duración", "Días de incapacidad". Si no existe → null.
+- numero_certificado: SOLO si hay "Nro Incapacidad", "Radicado", "No. Certificado". Si no existe → null.
 
-REGLAS:
-- Responde SOLO con un JSON válido, sin texto adicional, sin markdown, sin explicaciones.
-- Si un campo no está visible o no existe en el documento, usa null.
-- Las fechas SIEMPRE en formato YYYY-MM-DD.
-- El origen SIEMPRE debe ser uno de los valores exactos listados arriba.
-- duracion_dias debe ser un número entero, no un string.
-- numero_certificado debe ser un string de solo dígitos.
-- diagnostico_principal debe ser solo el código CIE-10 (letras+números), sin la descripción.
+### Diagnósticos:
+- Buscar códigos CIE-10: letra + 2-3 dígitos (ej: T812, S400, K800).
+- Si hay múltiples, usar el PRINCIPAL (el primero o el marcado como principal).
+- NUNCA inventar un código. Si no se ve claro → null.
 
-Ejemplo de respuesta:
-{"origen": "ENFERMEDAD GENERAL", "numero_certificado": "374451", "fecha_inicio": "2026-01-20", "duracion_dias": 126, "fecha_fin": "2026-05-25", "diagnostico_principal": "O829"}
+## PASO 3: MAPEAR ORIGEN
+- "1-" o "General" o "Común" o "Enfermedad General" → "ENFERMEDAD GENERAL"
+- "2-" o "Accidente de Trabajo" → "ACCIDENTE DE TRABAJO"
+- "3-" o "Profesional" o "Enfermedad Laboral" → "ENFERMEDAD LABORAL"
+- "4-" o "Maternidad" → "LICENCIA DE MATERNIDAD"
+- "5-" o "Paternidad" → "LICENCIA DE PATERNIDAD"
+- "6-" o "Tránsito" o "Accidente de Tránsito" → "ACCIDENTE DE TRANSITO"
+Buscar en: "Origen", "Contingencia", "Causa que motiva la atención", "Motivo que origina la consulta".
+
+## PASO 4: REGLA ANTI-ALUCINACIÓN
+Para CADA campo pregúntate: ¿Este valor EXISTE LITERALMENTE en el documento?
+- Si no → null. NUNCA inventes.
+- "Teléfono: 55" NO es duracion_dias.
+- "Edad: 32" NO es duracion_dias.
+- "Orden: 122078" NO es numero_certificado.
+- Si tienes fecha_inicio y fecha_fin: fecha_inicio + duracion_dias ≈ fecha_fin (±1 día).
+- Si no encontraste inicio/fin/días explícitos → TODOS null.
+
+## CAMPOS A EXTRAER (JSON)
+1. **tipo_documento**: "certificado_incapacidad" o "historia_clinica"
+2. **origen**: "ENFERMEDAD GENERAL", "ACCIDENTE DE TRABAJO", "ENFERMEDAD LABORAL", "ACCIDENTE DE TRANSITO", "LICENCIA DE MATERNIDAD", "LICENCIA DE PATERNIDAD", o null.
+3. **numero_certificado**: Dígitos del radicado/certificado. Si no hay campo explícito → null.
+4. **fecha_inicio**: YYYY-MM-DD de inicio INCAPACIDAD. Si no hay → null.
+5. **duracion_dias**: Entero. Si no hay campo explícito → null.
+6. **fecha_fin**: YYYY-MM-DD de fin INCAPACIDAD. Si no hay → null.
+7. **diagnostico_principal**: Código CIE-10 visible. Si no hay → null.
+
+## FORMATO DE RESPUESTA
+JSON válido. Sin markdown, sin explicaciones.
+Certificado: {"tipo_documento": "certificado_incapacidad", "origen": "ACCIDENTE DE TRANSITO", "numero_certificado": "12345", "fecha_inicio": "2026-02-15", "duracion_dias": 30, "fecha_fin": "2026-03-16", "diagnostico_principal": "S400"}
+Historia clínica: {"tipo_documento": "historia_clinica", "origen": "ACCIDENTE DE TRABAJO", "numero_certificado": null, "fecha_inicio": null, "duracion_dias": null, "fecha_fin": null, "diagnostico_principal": "T812"}
 """
 
 
@@ -80,12 +120,12 @@ def _get_mime_type(image_path: str) -> str:
     return mime_map.get(ext, "image/png")
 
 
-def extraer_con_gpt4o(image_path: str) -> Tuple[Optional[IncapacidadData], list[str]]:
+def extraer_con_gpt4o(image_path: str) -> Tuple[Optional[IncapacidadData], list[str], Optional[str]]:
     """
-    Envía la imagen a GPT-4o Vision y extrae los 6 campos.
-    
+    Envía la imagen a GPT-4o Vision y extrae los campos.
+
     Returns:
-        Tuple de (IncapacidadData, lista de warnings)
+        Tuple de (IncapacidadData, lista de warnings, tipo_documento)
     """
     warnings = []
     
@@ -129,7 +169,7 @@ def extraer_con_gpt4o(image_path: str) -> Tuple[Optional[IncapacidadData], list[
                 ],
             },
         ],
-        "max_tokens": 300,
+        "max_tokens": 500,
         "temperature": 0,
     }
     
@@ -140,7 +180,7 @@ def extraer_con_gpt4o(image_path: str) -> Tuple[Optional[IncapacidadData], list[
             json=payload,
             timeout=45,
         )
-        logger.info("⏱ GPT-4o Vision: %.1fs", time.time() - t0)
+        logger.info("GPT-4o Vision: %.1fs", time.time() - t0)
         
         if response.status_code != 200:
             error_detail = response.text[:500]
@@ -162,6 +202,10 @@ def extraer_con_gpt4o(image_path: str) -> Tuple[Optional[IncapacidadData], list[
         # Parsear JSON
         parsed = json.loads(content)
         
+        # Extraer tipo de documento
+        tipo_documento = parsed.get("tipo_documento", "certificado_incapacidad")
+        logger.info("GPT-4o tipo_documento: %s", tipo_documento)
+
         # Construir IncapacidadData
         data = IncapacidadData(
             origen=parsed.get("origen"),
@@ -171,19 +215,19 @@ def extraer_con_gpt4o(image_path: str) -> Tuple[Optional[IncapacidadData], list[
             fecha_fin=parsed.get("fecha_fin"),
             diagnostico_principal=parsed.get("diagnostico_principal"),
         )
-        
+
         # Generar warnings para campos faltantes
         for campo in ["origen", "numero_certificado", "fecha_inicio", "duracion_dias", "fecha_fin", "diagnostico_principal"]:
             if getattr(data, campo) is None:
                 warnings.append(f"No se pudo extraer {campo}")
-        
-        return data, warnings
+
+        return data, warnings, tipo_documento
         
     except requests.exceptions.Timeout:
         raise RuntimeError("GPT-4o timeout (>45s)")
-    except json.JSONDecodeError as e:
+    except json.JSONDecodeError:
         logger.error("GPT-4o respuesta no es JSON válido: %s", content[:200])
-        raise RuntimeError(f"GPT-4o devolvió JSON inválido: {e}")
+        raise RuntimeError(f"GPT-4o devolvió JSON inválido: {content[:100]}")
     except KeyError as e:
         logger.error("GPT-4o respuesta inesperada: %s", str(result)[:200])
         raise RuntimeError(f"GPT-4o respuesta inesperada: {e}")

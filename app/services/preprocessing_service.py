@@ -14,6 +14,24 @@ from app.config import PREPROCESS_ENABLED
 logger = logging.getLogger(__name__)
 
 
+def corregir_rotacion_si_necesario(image_path: str) -> str:
+    """
+    Lee la imagen, detecta si está rotada 90° y si es así,
+    guarda la imagen corregida sobreescribiendo el archivo original.
+    Retorna la misma ruta.
+    """
+    img = cv2.imread(image_path)
+    if img is None:
+        return image_path
+
+    corrected = _detect_and_fix_rotation_90(img)
+    if corrected is not img:  # Solo guardar si se rotó
+        cv2.imwrite(image_path, corrected)
+        logger.info("Imagen rotada corregida guardada: %s", image_path)
+
+    return image_path
+
+
 def preprocess_image(image_path: str) -> np.ndarray:
     """
     Lee una imagen y aplica preprocesamiento para mejorar resultados OCR.
@@ -21,10 +39,10 @@ def preprocess_image(image_path: str) -> np.ndarray:
 
     Pipeline:
     1. Lectura de imagen
-    2. Conversión a escala de grises
-    3. Aumento de contraste (CLAHE)
-    4. Eliminación de ruido
-    5. Binarización adaptativa
+    2. Corrección de rotación 90° (documentos fotografiados de lado)
+    3. Conversión a escala de grises
+    4. Aumento de contraste (CLAHE)
+    5. Eliminación de ruido
     """
     img = cv2.imread(image_path)
 
@@ -37,6 +55,9 @@ def preprocess_image(image_path: str) -> np.ndarray:
 
     logger.info("Aplicando preprocesamiento a: %s", image_path)
 
+    # Corregir rotación 90° si el documento está de lado
+    img = _detect_and_fix_rotation_90(img)
+
     processed = _to_grayscale(img)
     processed = _enhance_contrast(processed)
     processed = _denoise(processed)
@@ -47,6 +68,59 @@ def preprocess_image(image_path: str) -> np.ndarray:
 
     logger.info("Preprocesamiento completado")
     return processed
+
+
+def _detect_and_fix_rotation_90(img: np.ndarray) -> np.ndarray:
+    """
+    Detecta si la imagen está rotada 90° (documento fotografiado de lado)
+    y la corrige automáticamente.
+
+    Usa análisis de líneas: si la mayoría de líneas detectadas son verticales
+    (texto rotado 90°), rota la imagen para que el texto quede horizontal.
+    """
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
+    edges = cv2.Canny(gray, 50, 150, apertureSize=3)
+
+    lines = cv2.HoughLinesP(
+        edges, rho=1, theta=np.pi / 180,
+        threshold=80, minLineLength=50, maxLineGap=10,
+    )
+
+    if lines is None or len(lines) < 5:
+        return img
+
+    horizontal_count = 0
+    vertical_count = 0
+
+    for line in lines:
+        x1, y1, x2, y2 = line[0]
+        angle = abs(np.degrees(np.arctan2(y2 - y1, x2 - x1)))
+        if angle < 30:  # Línea horizontal
+            horizontal_count += 1
+        elif angle > 60:  # Línea vertical
+            vertical_count += 1
+
+    total = horizontal_count + vertical_count
+    if total == 0:
+        return img
+
+    vertical_ratio = vertical_count / total
+
+    # Si más del 60% de las líneas son verticales → texto rotado 90°
+    if vertical_ratio > 0.6:
+        logger.info(
+            "Rotación 90° detectada (vertical=%.0f%%, h=%d, v=%d). Corrigiendo...",
+            vertical_ratio * 100, horizontal_count, vertical_count,
+        )
+        # Rotar 90° en sentido antihorario (documentos fotografiados girados a la derecha)
+        img = cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)
+    else:
+        logger.info(
+            "Orientación OK (vertical=%.0f%%, h=%d, v=%d)",
+            vertical_ratio * 100, horizontal_count, vertical_count,
+        )
+
+    return img
 
 
 def _to_grayscale(img: np.ndarray) -> np.ndarray:

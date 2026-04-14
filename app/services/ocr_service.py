@@ -11,7 +11,11 @@ from typing import Optional
 import numpy as np
 from paddleocr import PaddleOCR
 
-from app.config import OCR_LANG, OCR_USE_ANGLE_CLS, OCR_USE_GPU
+from app.config import (
+    OCR_LANG, OCR_USE_ANGLE_CLS, OCR_USE_GPU,
+    OCR_DET_DB_THRESH, OCR_DET_DB_BOX_THRESH,
+    OCR_DET_DB_UNCLIP_RATIO, OCR_DET_LIMIT_SIDE_LEN,
+)
 from app.services.preprocessing_service import preprocess_image
 from app.utils.text_utils import reconstruir_texto_ocr, calcular_confianza_promedio
 
@@ -37,6 +41,11 @@ def _get_ocr_engine() -> PaddleOCR:
             det_model_dir="C:/paddleocr_models/det",
             rec_model_dir="C:/paddleocr_models/rec",
             cls_model_dir="C:/paddleocr_models/cls",
+            # Parámetros de detección para documentos escaneados
+            det_db_thresh=OCR_DET_DB_THRESH,
+            det_db_box_thresh=OCR_DET_DB_BOX_THRESH,
+            det_db_unclip_ratio=OCR_DET_DB_UNCLIP_RATIO,
+            det_limit_side_len=OCR_DET_LIMIT_SIDE_LEN,
         )
         logger.info("PaddleOCR inicializado correctamente")
     return _ocr_engine
